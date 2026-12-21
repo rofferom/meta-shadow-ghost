@@ -1,0 +1,100 @@
+Subject: [PATCH] media: rkvdec: validate HEVC requests before programming the RK3399
+
+Apply each request before reading its HEVC controls. Reject indices and
+slice counts outside the arrays used by the legacy HEVC backend, and
+limit the coding block size before using it as a shift count.
+
+Adapt the tile and PPS bounds from upstream commit 03beb248d8a7 to the
+6.19 backend, which predates the shared HEVC code. The RK3399 backend
+uses a 4:2:0 capture format, so reject other chroma formats.
+
+Upstream-Status: Pending
+---
+diff --git a/drivers/media/platform/rockchip/rkvdec/rkvdec-hevc.c b/drivers/media/platform/rockchip/rkvdec/rkvdec-hevc.c
+--- a/drivers/media/platform/rockchip/rkvdec/rkvdec-hevc.c
++++ b/drivers/media/platform/rockchip/rkvdec/rkvdec-hevc.c
+@@ -689,8 +689,11 @@
+ static int rkvdec_hevc_validate_sps(struct rkvdec_ctx *ctx,
+ 				    const struct v4l2_ctrl_hevc_sps *sps)
+ {
+-	if (sps->chroma_format_idc > 1)
+-		/* Only 4:0:0 and 4:2:0 are supported */
++	if (sps->chroma_format_idc != 1)
++		/* The RK3399 output path requires 4:2:0 chroma. */
++		return -EINVAL;
++	if (sps->log2_min_luma_coding_block_size_minus3 +
++	    sps->log2_diff_max_min_luma_coding_block_size > 3)
+ 		return -EINVAL;
+ 	if (sps->bit_depth_luma_minus8 != sps->bit_depth_chroma_minus8)
+ 		/* Luma and chroma bit depth mismatch */
+@@ -747,13 +750,15 @@
+ {
+ 	struct v4l2_ctrl *ctrl;
+ 
++	rkvdec_run_preamble(ctx, &run->base);
++
+ 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl,
+ 			      V4L2_CID_STATELESS_HEVC_DECODE_PARAMS);
+ 	run->decode_params = ctrl ? ctrl->p_cur.p : NULL;
+ 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl,
+ 			      V4L2_CID_STATELESS_HEVC_SLICE_PARAMS);
+ 	run->slices_params = ctrl ? ctrl->p_cur.p : NULL;
+-	run->num_slices = ctrl ? ctrl->new_elems : 0;
++	run->num_slices = ctrl ? ctrl->elems : 0;
+ 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl,
+ 			      V4L2_CID_STATELESS_HEVC_SPS);
+ 	run->sps = ctrl ? ctrl->p_cur.p : NULL;
+@@ -763,8 +768,40 @@
+ 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl,
+ 			      V4L2_CID_STATELESS_HEVC_SCALING_MATRIX);
+ 	run->scaling_matrix = ctrl ? ctrl->p_cur.p : NULL;
+-
+-	rkvdec_run_preamble(ctx, &run->base);
++}
++
++static bool rkvdec_hevc_valid_request(const struct rkvdec_hevc_run *run)
++{
++	const struct v4l2_ctrl_hevc_pps *pps = run->pps;
++	unsigned int i, j;
++
++	if (pps->pic_parameter_set_id >= RKV_PPS_LEN ||
++	    pps->num_tile_columns_minus1 >= ARRAY_SIZE(pps->column_width_minus1) ||
++	    pps->num_tile_rows_minus1 >= ARRAY_SIZE(pps->row_height_minus1) ||
++	    !run->num_slices || run->num_slices > RKV_RPS_LEN)
++		return false;
++
++	for (i = 0; i < run->num_slices; i++) {
++		const struct v4l2_ctrl_hevc_slice_params *slice = &run->slices_params[i];
++
++		if (slice->slice_type > V4L2_HEVC_SLICE_TYPE_I)
++			return false;
++		if (slice->slice_type == V4L2_HEVC_SLICE_TYPE_I)
++			continue;
++
++		/* The V4L2 control core validates both active reference counts. */
++		for (j = 0; j <= slice->num_ref_idx_l0_active_minus1; j++)
++			if (slice->ref_idx_l0[j] >= V4L2_HEVC_DPB_ENTRIES_NUM_MAX)
++				return false;
++		if (slice->slice_type != V4L2_HEVC_SLICE_TYPE_B)
++			continue;
++
++		for (j = 0; j <= slice->num_ref_idx_l1_active_minus1; j++)
++			if (slice->ref_idx_l1[j] >= V4L2_HEVC_DPB_ENTRIES_NUM_MAX)
++				return false;
++	}
++
++	return true;
+ }
+ 
+ static int rkvdec_hevc_run(struct rkvdec_ctx *ctx)
+@@ -774,6 +811,10 @@
+ 	u32 reg;
+ 
+ 	rkvdec_hevc_run_preamble(ctx, &run);
++	if (!rkvdec_hevc_valid_request(&run)) {
++		rkvdec_run_postamble(ctx, &run.base);
++		return -EINVAL;
++	}
+ 
+ 	assemble_hw_scaling_list(ctx, &run);
+ 	assemble_hw_pps(ctx, &run);

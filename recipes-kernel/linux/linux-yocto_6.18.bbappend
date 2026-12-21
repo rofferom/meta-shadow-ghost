@@ -28,6 +28,7 @@ SRC_URI:append:shadow-ghost = " \
     file://containers.cfg \
     file://0001-ASoC-rt5651-give-the-codec-a-Kconfig-prompt.patch \
     file://0002-media-rkvdec-add-hevc-backend.patch \
+    file://0003-media-rkvdec-validate-hevc-requests.patch \
     file://rk3399-shadow-ghost.dts \
     file://rk3399-shadow-ghost-emmc.dtsi \
     "
