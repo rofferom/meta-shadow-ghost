@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+
+/* Enable the PHY pull-down for the eMMC data strobe in HS400 mode. */
+&emmc_phy {
+	rockchip,enable-strobe-pulldown;
+};

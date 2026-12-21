@@ -1,0 +1,1173 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Shadow Ghost (RK3399), mainline device tree for Linux 6.18.
+ *
+ * KERNEL VERSIONS
+ *
+ * This file was first written for Linux 6.6 (linux-yocto 6.6.147, Yocto
+ * scarthgap) and booted on the board there.  It is now kept for Linux 6.18
+ * (linux-yocto 6.18.52, Yocto 6.0 wrynose): it has been checked against that
+ * tree and boots the board with it.  Where a statement below rests on
+ * something only ever seen under 6.6, it says so.  The kernel move itself
+ * needed one change: the include of rk3399-opp.dtsi is gone, because since
+ * 6.9 rk3399.dtsi includes rk3399-base.dtsi and carries the OPP tables
+ * itself.  The other changes since the 6.6 version are board corrections
+ * (the mmc aliases, chosen/bootargs, the SD controller, LDO1 and the VSEL
+ * pins of the two Silergy regulators), each noted where it is made.
+ *
+ * SCOPE
+ *
+ * This is a hand-written mainline board file built on rk3399.dtsi.  Every
+ * node describes hardware confirmed on this board.  rk3399-hugsun-x99.dts is
+ * the closest upstream analogue -- also an RK3399 set-top box -- and is
+ * followed for the eMMC modes.  Choices that are not obvious from the
+ * schematic carry a note explaining why the value or binding shape below is
+ * the one that works.
+ *
+ * WHAT THIS DOES NOT CARRY
+ *
+ * Rockchip-only nodes that have no mainline binding are intentionally
+ * omitted: the MPP video service (vpu_service/rkvdec/rga/iep), HDCP2, the
+ * NoC performance counters, PVTM, ddr_timing, rockchip-suspend,
+ * fiq-debugger, uboot-charge, the Android fstab and the boot-logo
+ * reserved-memory handoff.
+ *
+ * There is deliberately no /memory node: the on-device U-Boot injects one.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/linux-event-codes.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/pwm/pwm.h>
+#include "rk3399.dtsi"
+
+/ {
+	model = "Shadow Ghost";
+	/*
+	 * The board boots as "shadow,ghost".  "shadow," is not in
+	 * vendor-prefixes.yaml; submitting this upstream would need it added.
+	 */
+	compatible = "shadow,ghost", "rockchip,rk3399";
+
+	aliases {
+		ethernet0 = &gmac;
+		/*
+		 * Fixed numbering: the SD slot is mmc0 and the eMMC mmc1, so the
+		 * eMMC is mmcblk1 and the root= of the stored U-Boot environment
+		 * (/dev/mmcblk1p4, /dev/mmcblk1p6) still finds it.  The scarthgap
+		 * port had mmc0 = &sdhci, putting the eMMC at mmcblk0.  All three
+		 * stay pinned so the order cannot follow probe order.
+		 */
+		mmc0 = &sdmmc;
+		mmc1 = &sdhci;
+		mmc2 = &sdio0;
+	};
+
+	chosen {
+		/*
+		 * Boot arguments, which the on-device U-Boot appends to those of
+		 * its environment: an early console on UART2 at the rate U-Boot
+		 * left, and a minimal swiotlb.
+		 */
+		bootargs = "earlycon=uart8250,mmio32,0xff1a0000 swiotlb=1";
+		stdout-path = "serial2:1500000n8";
+	};
+
+	/*
+	 * Front-panel LED on pwm1 (GPIO4_C6), driven through pwm-backlight with
+	 * a 256-entry brightness curve.  This board has no panel, so in
+	 * practice the binding drives the front-panel LED; it is still the
+	 * right one.
+	 *
+	 * No power-supply property: there is no dedicated rail, and inventing
+	 * one would be a guess.  pwm_bl falls back to a dummy regulator, so
+	 * this probes.  The pwm-backlight schema does not require the property
+	 * (neither in 6.6 nor in 6.18), so dtbs_check accepts the node.
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm1 0 25000 PWM_POLARITY_INVERTED>;
+		brightness-levels = <
+			0 1 51 52 52 53 53 54 54 55 55 56
+			56 57 57 58 58 59 59 60 61 61 62 63
+			63 64 65 65 66 67 67 68 69 69 70 71
+			71 72 73 73 74 75 75 76 77 77 78 79
+			79 80 80 81 81 82 83 83 84 85 86 86
+			87 88 89 89 90 91 92 92 93 94 95 95
+			96 97 98 98 99 100 101 101 102 103 104 104
+			105 106 107 107 108 109 110 110 111 112 113 113
+			114 115 116 116 117 118 119 119 120 121 122 122
+			123 124 125 125 126 127 128 128 129 130 131 131
+			132 133 134 134 135 136 137 137 138 139 140 140
+			141 142 143 143 144 145 146 146 147 148 149 149
+			150 151 152 152 153 154 155 155 156 157 158 158
+			159 160 161 161 162 163 164 164 165 166 167 167
+			168 169 170 170 171 172 173 173 174 175 176 176
+			177 178 179 179 180 181 182 182 183 184 185 185
+			186 187 188 188 189 190 191 191 216 217 218 218
+			219 220 221 221 222 223 224 224 225 226 227 227
+			228 229 230 230 231 232 233 233 234 235 236 236
+			237 238 239 239 240 241 242 242 243 244 245 245
+			246 247 248 248 249 250 251 251 252 253 254 254
+			255 255 255 255
+		>;
+		default-brightness-level = <128>;
+	};
+
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pwr_key_l>;
+
+		key-power {
+			label = "Power";
+			gpios = <&gpio0 RK_PA5 GPIO_ACTIVE_LOW>;
+			linux,code = <KEY_POWER>;
+			debounce-interval = <20>;
+			wakeup-source;
+		};
+	};
+
+	/*
+	 * Analog audio codec (rt5651).  Jack detect lives on the CARD node, not
+	 * the codec: rt5651.c never reads hp-det or spk-con properties placed
+	 * on the codec node, so those pins would be left unclaimed there.
+	 * simple-card does implement jack detect, under
+	 * simple-audio-card,hp-det-gpios on the card (simple-card-utils.c:760,
+	 * via gpiod_get_optional), which is where it is wired here.
+	 */
+	rt5651-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "rt5651-sound";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,hp-det-gpios = <&gpio1 RK_PC2 GPIO_ACTIVE_LOW>;
+		simple-audio-card,aux-devs = <&spk_amp>;
+		simple-audio-card,widgets =
+			"Headphone", "Headphones",
+			"Microphone", "Mic Jack",
+			"Speaker", "Speaker";
+		simple-audio-card,routing =
+			"Headphones", "HPOL",
+			"Headphones", "HPOR",
+			"IN1P", "Mic Jack",
+			"Mic Jack", "micbias1",
+			"Speaker", "Speaker Amp OUTL",
+			"Speaker", "Speaker Amp OUTR";
+
+		simple-audio-card,cpu {
+			sound-dai = <&i2s0>;
+			dai-tdm-slot-num = <2>;
+			dai-tdm-slot-width = <32>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&rt5651>;
+			clocks = <&cru SCLK_I2S_8CH_OUT>;
+			system-clock-frequency = <12288000>;
+		};
+	};
+
+	/*
+	 * Speaker amplifier enable, GPIO0_B3.  A bare enable-gpio on the codec
+	 * node would not be read by any driver; simple-audio-amplifier is the
+	 * mainline equivalent and is wired in through the card's aux-devs
+	 * above, so the pin is claimed.
+	 */
+	spk_amp: spk-amp {
+		compatible = "simple-audio-amplifier";
+		enable-gpios = <&gpio0 RK_PB3 GPIO_ACTIVE_HIGH>;
+		sound-name-prefix = "Speaker Amp";
+		VCC-supply = <&vcc_sys>;
+	};
+
+	/* The optical/coaxial S/PDIF output. */
+	spdif_out: spdif-out {
+		compatible = "linux,spdif-dit";
+		#sound-dai-cells = <0>;
+	};
+
+	spdif-sound {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "ROCKCHIP,SPDIF";
+
+		simple-audio-card,cpu {
+			sound-dai = <&spdif>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&spdif_out>;
+		};
+	};
+
+	/*
+	 * The 125 MHz RGMII reference clock the PHY feeds back into the MAC; it
+	 * is what makes clock_in_out = "input" below meaningful.  The same
+	 * selection can be expressed without a node, by reparenting SCLK_MAC
+	 * onto SCLK_RMII_SRC directly; this fixed-clock form is what every
+	 * mainline RK3399 board with an external GMAC clock uses.
+	 */
+	clkin_gmac: external-gmac-clock {
+		compatible = "fixed-clock";
+		clock-frequency = <125000000>;
+		clock-output-names = "clkin_gmac";
+		#clock-cells = <0>;
+	};
+
+	sdio_pwrseq: sdio-pwrseq {
+		compatible = "mmc-pwrseq-simple";
+		clocks = <&rk808 1>;
+		clock-names = "ext_clock";
+		post-power-on-delay-ms = <200>;
+		/* WL_REG_ON, GPIO0_B2 */
+		reset-gpios = <&gpio0 RK_PB2 GPIO_ACTIVE_LOW>;
+	};
+
+	vcc_sys: vcc-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc3v3_sys: vcc3v3-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc3v3_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vcc_sys>;
+	};
+
+	/*
+	 * The 1.8 V S0 rail.  It feeds the bt656 and audio IO domains.  Those
+	 * could equally point at vcc_1v8 and vcca1v8_hdmi; all three are 1.8 V
+	 * and rockchip-io-domain reduces each to a single bit, so the
+	 * programmed result is identical -- this spelling just matches the
+	 * board.
+	 */
+	vcc1v8_s0: vcc1v8-s0 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc1v8_s0";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&vcc3v3_sys>;
+	};
+
+	vcc_phy: vcc-phy-regulator {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_phy";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+	};
+
+	/* USB2 host port 0 VBUS, GPIO4_D1. */
+	vcc5v0_host: vcc5v0-host {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&gpio4 RK_PD1 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vcc5v0_host_en>;
+		regulator-name = "vcc5v0_host";
+		regulator-always-on;
+		regulator-boot-on;
+		vin-supply = <&vcc_sys>;
+	};
+
+	/*
+	 * USB2 host port 1 VBUS, GPIO1_A3.
+	 *
+	 * This pin is a second 5 V enable: it is wired as the phy-supply of
+	 * u2phy1's host port.  (A VBUS GPIO on the OTG PHY would be left
+	 * unclaimed at runtime, because the PHY driver takes VBUS from a
+	 * regulator and never from a GPIO.)
+	 *
+	 * Confirmed on hardware: with this node present the pin reads
+	 * "gpio-35 (vcc5v0-hub) out hi" and a device plugged into the second USB2
+	 * port enumerates on fe3e0000.usb.  Do not drop it -- that would leave one
+	 * of the two USB2 host ports unpowered, and nothing in the boot log would
+	 * say so.  The port simply never sees a connect.
+	 */
+	vcc5v0_hub: vcc5v0-hub {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&gpio1 RK_PA3 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vcc5v0_hub_en>;
+		regulator-name = "vcc5v0_hub";
+		regulator-always-on;
+		regulator-boot-on;
+		vin-supply = <&vcc_sys>;
+	};
+
+	/*
+	 * Type-C VBUS enable on GPIO1_A4, active low.  The FUSB302 would
+	 * normally own this pin as vbus-5v-gpios; with no TCPM port described
+	 * here (see the &i2c4 note) it is held on instead.  On hardware the pin
+	 * reads "gpio-36 (vbus-5v) out lo", i.e. asserted on an active-low pin.
+	 * Both Type-C ports are hard-wired host on this board, so a
+	 * permanently-sourcing port is the correct behaviour.
+	 */
+	vcc5v0_typec: vcc5v0-typec {
+		compatible = "regulator-fixed";
+		gpio = <&gpio1 RK_PA4 GPIO_ACTIVE_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vcc5v0_typec_en>;
+		regulator-name = "vcc5v0_typec";
+		regulator-always-on;
+		regulator-boot-on;
+		vin-supply = <&vcc_sys>;
+	};
+
+	/*
+	 * vdd_log is deliberately absent.  The SoC logic rail can be driven
+	 * from a pwm-regulator on pwm2 (25 us, inverted, 0.8-1.4 V), and
+	 * rk3399-hugsun-x99.dts upstream declares that identical shape -- but
+	 * it stopped this board booting under 6.6 (the node has not been tried
+	 * under 6.18).  On hardware the rail read back 1400000 uV,
+	 * the top of the declared range, against a boot value of 0.9 V:
+	 * mainline's default pwm-dutycycle-range of <0 100> maps duty
+	 * straight onto the range, which is not how this board's inverted
+	 * feedback works.  With the node present rcS blocked in "Mounting local
+	 * filesystems"; with it removed and pwm2 left enabled exactly as below,
+	 * the same image boots to a shell with Ethernet and ssh.  So the fault is
+	 * the regulator node, not the PWM.
+	 *
+	 * It is not worth fixing by guessing a dutycycle range.  Nothing in this
+	 * tree consumes vdd_log -- the DMC is disabled, so the rail never needs to
+	 * move -- and U-Boot already leaves it at 0.9 V.  Getting a guess wrong
+	 * over-volts the SoC logic rail.  Anyone restoring it needs a scope on
+	 * the rail first.
+	 */
+};
+
+&cpu_l0 {
+	cpu-supply = <&vdd_cpu_l>;
+};
+
+&cpu_l1 {
+	cpu-supply = <&vdd_cpu_l>;
+};
+
+&cpu_l2 {
+	cpu-supply = <&vdd_cpu_l>;
+};
+
+&cpu_l3 {
+	cpu-supply = <&vdd_cpu_l>;
+};
+
+&cpu_b0 {
+	cpu-supply = <&vdd_cpu_b>;
+};
+
+&cpu_b1 {
+	cpu-supply = <&vdd_cpu_b>;
+};
+
+&emmc_phy {
+	status = "okay";
+};
+
+/*
+ * Gigabit RGMII.
+ *
+ * The delays here are the rev-1.6 values (tx 0x25, rx 0x22): the live board
+ * re-programs GRF_SOC_CON6 at boot from its serial number and reads back
+ * 0x0000a2a5.
+ *
+ * These are a *default*, not a replacement for the runtime rgmii-timing step.
+ * The delays are a property of the board revision -- the serial number maps to
+ * a revision and selects values per revision -- and a device tree cannot read a
+ * serial number.  What this buys is that the correct values are in place from
+ * probe rather than from rcS, and that they survive a resume, which re-runs
+ * rk_gmac_powerup() and would otherwise put the device tree's values back.  On
+ * a board that is not rev 1.6, the runtime step still has to correct them, so
+ * it stays in the image.
+ *
+ * The MDIO bus pins phy-handle at address 1.  Letting the driver scan is a
+ * hazard here: two PHYs answer, stmmac-0:00 and stmmac-0:01.  Pinning the
+ * address removes the ambiguity.
+ */
+&gmac {
+	assigned-clocks = <&cru SCLK_RMII_SRC>;
+	assigned-clock-parents = <&clkin_gmac>;
+	clock_in_out = "input";
+	phy-supply = <&vcc_phy>;
+	phy-mode = "rgmii";
+	phy-handle = <&rgmii_phy>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&rgmii_pins>;
+	snps,reset-gpio = <&gpio3 RK_PB7 GPIO_ACTIVE_LOW>;
+	snps,reset-active-low;
+	snps,reset-delays-us = <0 10000 50000>;
+	snps,txpbl = <0x4>;
+	tx_delay = <0x25>;
+	rx_delay = <0x22>;
+	status = "okay";
+
+	mdio {
+		compatible = "snps,dwmac-mdio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		rgmii_phy: ethernet-phy@1 {
+			reg = <1>;
+		};
+	};
+};
+
+&gpu {
+	mali-supply = <&vdd_gpu>;
+	/*
+	 * 6.6's rk3399.dtsi had no value; 6.18's rk3399-base.dtsi carries this
+	 * same one, so on 6.18 this line changes nothing.
+	 */
+	dynamic-power-coefficient = <2640>;
+	status = "okay";
+};
+
+/*
+ * HDMI.
+ *
+ * DDC is routed over i2c3 and the CEC pin is muxed.  (The alternative, the
+ * DW-HDMI block's own DDC master with i2c3 left disabled, drives the same two
+ * wires on GPIO4_C0/C1.)  This form is the one proven to bring up a display on
+ * this board under 6.6; under 6.18 this file brings HDMI up at 1920x1080 as
+ * well.
+ *
+ * Whether CEC is routed on this PCB at all is open, but muxing it is harmless
+ * either way: the pin is otherwise unclaimed at runtime, and this
+ * configuration boots.
+ */
+&hdmi {
+	avdd-0v9-supply = <&vcca0v9_hdmi>;
+	avdd-1v8-supply = <&vcca1v8_hdmi>;
+	ddc-i2c-bus = <&i2c3>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&hdmi_cec>;
+	status = "okay";
+};
+
+&hdmi_sound {
+	status = "okay";
+};
+
+&i2c0 {
+	clock-frequency = <400000>;
+	i2c-scl-rising-time-ns = <168>;
+	i2c-scl-falling-time-ns = <4>;
+	status = "okay";
+
+	rk808: pmic@1b {
+		compatible = "rockchip,rk808";
+		reg = <0x1b>;
+		interrupt-parent = <&gpio1>;
+		interrupts = <RK_PC5 IRQ_TYPE_LEVEL_LOW>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pmic_int_l>;
+		/*
+		 * The 6.18 binding marks this vendor-prefixed spelling deprecated
+		 * in favour of system-power-controller; the 6.18 rk8xx driver
+		 * still honours both, so power-off works with either.
+		 */
+		rockchip,system-power-controller;
+		wakeup-source;
+		#clock-cells = <1>;
+		/*
+		 * These names predate the upstream commit that renamed clkout1,
+		 * so the pair is "xin32k", "rk808-clkout2".  Both the Wi-Fi
+		 * pwrseq and the Bluetooth node reference <&rk808 1>, which is
+		 * clkout2 either way.
+		 */
+		clock-output-names = "xin32k", "rk808-clkout2";
+
+		vcc1-supply = <&vcc_sys>;
+		vcc2-supply = <&vcc_sys>;
+		vcc3-supply = <&vcc_sys>;
+		vcc4-supply = <&vcc_sys>;
+		vcc6-supply = <&vcc_sys>;
+		vcc7-supply = <&vcc_sys>;
+		vcc8-supply = <&vcc3v3_sys>;
+		vcc9-supply = <&vcc_sys>;
+		vcc10-supply = <&vcc_sys>;
+		vcc11-supply = <&vcc_sys>;
+		vcc12-supply = <&vcc3v3_sys>;
+		vddio-supply = <&vcc_1v8>;
+
+		/*
+		 * The suspend states below are set rail for rail.  Dropping
+		 * every regulator-state-mem block would instead leave the
+		 * PMIC's suspend behaviour at its register defaults.
+		 */
+		regulators {
+			vdd_center: DCDC_REG1 {
+				regulator-name = "vdd_center";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <750000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-ramp-delay = <6001>;
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			vdd_cpu_l: DCDC_REG2 {
+				regulator-name = "vdd_cpu_l";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <750000>;
+				regulator-max-microvolt = <1350000>;
+				regulator-ramp-delay = <6001>;
+				regulator-state-mem {
+					regulator-off-in-suspend;
+				};
+			};
+
+			vcc_ddr: DCDC_REG3 {
+				regulator-name = "vcc_ddr";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+
+			vcc_1v8: DCDC_REG4 {
+				regulator-name = "vcc_1v8";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <1800000>;
+				};
+			};
+
+			/*
+			 * Kept on deliberately.  Nothing in this file names
+			 * vcc1v8_dvp as a supply, so without these two flags
+			 * the regulator core switches the rail off about 30 s
+			 * after boot as unused.  What it feeds on the PCB is
+			 * not known, so it is left powered.
+			 */
+			vcc1v8_dvp: LDO_REG1 {
+				regulator-name = "vcc1v8_dvp";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <1800000>;
+				};
+			};
+
+			vcca1v8_hdmi: LDO_REG2 {
+				regulator-name = "vcca1v8_hdmi";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <1800000>;
+				};
+			};
+
+			/* 1.8 V analog rail (vcca_1v8; some trees name it vcc1v8_pmu). */
+			vcca_1v8: LDO_REG3 {
+				regulator-name = "vcca_1v8";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <1800000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <1800000>;
+				};
+			};
+
+			vcc_sd: LDO_REG4 {
+				regulator-name = "vcc_sd";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <1800000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <3000000>;
+				};
+			};
+
+			/* 3.0 V rail (vcc3v0_sd; some trees name it vcca3v0_codec). */
+			vcc3v0_sd: LDO_REG5 {
+				regulator-name = "vcc3v0_sd";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <3000000>;
+				};
+			};
+
+			vcc_1v5: LDO_REG6 {
+				regulator-name = "vcc_1v5";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <1500000>;
+				regulator-max-microvolt = <1500000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <1500000>;
+				};
+			};
+
+			vcca0v9_hdmi: LDO_REG7 {
+				regulator-name = "vcca0v9_hdmi";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <900000>;
+				regulator-max-microvolt = <900000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <900000>;
+				};
+			};
+
+			vcc_3v0: LDO_REG8 {
+				regulator-name = "vcc_3v0";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-min-microvolt = <3000000>;
+				regulator-max-microvolt = <3000000>;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+					regulator-suspend-microvolt = <3000000>;
+				};
+			};
+
+			vcc3v3_s3: SWITCH_REG1 {
+				regulator-name = "vcc3v3_s3";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+
+			vcc3v3_s0: SWITCH_REG2 {
+				regulator-name = "vcc3v3_s0";
+				regulator-always-on;
+				regulator-boot-on;
+				regulator-state-mem {
+					regulator-on-in-suspend;
+				};
+			};
+		};
+	};
+
+	/*
+	 * VSEL pin. With
+	 * fcs,suspend-voltage-selector = <1>, the 6.18 fan53555 driver writes
+	 * the running voltage to the VSEL0 register, which the chip uses while
+	 * this pin is low.  The 6.18 driver ignores vsel-gpios, which stays only
+	 * to describe the wiring, so the pin group below holds the line low with
+	 * a pull-down.  pinctrl-names is needed for the kernel to apply that
+	 * group: without it the state is named "0", not "default", and is never
+	 * selected.
+	 */
+	vdd_cpu_b: regulator@40 {
+		compatible = "silergy,syr827";
+		reg = <0x40>;
+		fcs,suspend-voltage-selector = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vsel1_pin>;
+		vsel-gpios = <&gpio1 RK_PC1 GPIO_ACTIVE_HIGH>;
+		regulator-name = "vdd_cpu_b";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <712500>;
+		regulator-max-microvolt = <1500000>;
+		regulator-ramp-delay = <1000>;
+		vin-supply = <&vcc_sys>;
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
+
+	/* VSEL pin, as for vdd_cpu_b above. */
+	vdd_gpu: regulator@41 {
+		compatible = "silergy,syr828";
+		reg = <0x41>;
+		fcs,suspend-voltage-selector = <1>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&vsel2_pin>;
+		vsel-gpios = <&gpio1 RK_PB6 GPIO_ACTIVE_HIGH>;
+		regulator-name = "vdd_gpu";
+		regulator-always-on;
+		regulator-boot-on;
+		/*
+		 * 712500, not 950000: the three lowest GPU operating points in
+		 * rk3399.dtsi ask for 825000, and a 950000 floor makes them
+		 * unsettable.
+		 */
+		regulator-min-microvolt = <712500>;
+		regulator-max-microvolt = <1500000>;
+		regulator-ramp-delay = <1000>;
+		vin-supply = <&vcc_sys>;
+		regulator-state-mem {
+			regulator-off-in-suspend;
+		};
+	};
+};
+
+/* i2c1 exists on this board only to carry the codec. */
+&i2c1 {
+	clock-frequency = <400000>;
+	i2c-scl-rising-time-ns = <300>;
+	i2c-scl-falling-time-ns = <15>;
+	status = "okay";
+
+	rt5651: audio-codec@1a {
+		/* Upstream compatible is realtek,rt5651. */
+		compatible = "realtek,rt5651";
+		reg = <0x1a>;
+		clocks = <&cru SCLK_I2S_8CH_OUT>;
+		clock-names = "mclk";
+		#sound-dai-cells = <0>;
+		/*
+		 * No pinctrl here.  GPIO4_A0 (the codec MCLK pin) is already
+		 * part of rk3399-base.dtsi's i2s0_8ch_bus group, so the I2S
+		 * controller mux es it.
+		 */
+	};
+};
+
+/* HDMI DDC -- see the &hdmi note. */
+&i2c3 {
+	status = "okay";
+};
+
+/*
+ * i2c4 carries the FUSB302 Type-C PD controller at 0x22 and is left disabled.
+ *
+ * Describing it properly needs more than the node, in 6.6 as in 6.18:
+ * fusb302_probe requires a usb-c-connector child (it fails without one) and a
+ * vbus-supply, and the resulting TCPM port would take control of
+ * vcc5v0_typec, so VBUS would follow PD negotiation instead of being held on.
+ * This board hard-wires both Type-C ports to host, so there is no role
+ * switching left for TCPM to do.  Holding VBUS on -- see vcc5v0_typec --
+ * gives the intended host-only behaviour without a port description that has
+ * never been tested here.
+ */
+
+&i2s0 {
+	rockchip,playback-channels = <8>;
+	rockchip,capture-channels = <8>;
+	status = "okay";
+};
+
+/* HDMI audio.  i2s2 is the two-channel block. */
+&i2s2 {
+	rockchip,playback-channels = <2>;
+	rockchip,capture-channels = <2>;
+	status = "okay";
+};
+
+/*
+ * IO voltage domains.
+ *
+ * gpio1830 is supplied from vcc_3v0 (rk808 LDO8, 3.0 V) rather than vcc_1v8.
+ * The bank carries the HDMI DDC/CEC pins and the USB host VBUS enable, and
+ * rockchip-io-domain turns the supply into one bit -- (uV > 1980000) ? 0 : 1 --
+ * so getting it wrong mis-sets the pad voltage rather than stopping a boot.
+ * If HDMI or the host ports misbehave, this line is the first thing to try
+ * flipping back to <&vcc_1v8>.
+ */
+&io_domains {
+	audio-supply = <&vcc1v8_s0>;
+	bt656-supply = <&vcc1v8_s0>;
+	gpio1830-supply = <&vcc_3v0>;
+	sdmmc-supply = <&vcc_sd>;
+	status = "okay";
+};
+
+&pmu_io_domains {
+	pmu1830-supply = <&vcc_1v8>;
+	status = "okay";
+};
+
+&pwm1 {
+	status = "okay";
+};
+
+/*
+ * Left enabled because this is the configuration that was tested on hardware:
+ * the DTB that boots has pwm2 on and no vdd_log node, under 6.6 and under 6.18.
+ * With vdd_log gone it has no consumer and does nothing.  See the vdd_log note
+ * above.
+ */
+&pwm2 {
+	status = "okay";
+};
+
+/*
+ * saradc is enabled.  A rockchip,key ADC ladder (the six Android keys of the
+ * Rockchip reference design -- volume, menu, home, camera, back) is not wired
+ * on this enclosure, so those buttons are not described: declaring adc-keys for
+ * them would risk phantom keypresses from a floating input, so only the real
+ * power button is described, as gpio-keys above.  The controller itself is
+ * enabled and is otherwise inert.
+ */
+&saradc {
+	/*
+	 * rockchip_saradc requires a vref-supply.  vcca_1v8 is the 1.8 V analog
+	 * rail, which is the reference the RK3399 SARADC uses.  Nothing here
+	 * consumes the resulting scale -- see the note above -- so a wrong guess
+	 * costs only ADC accuracy.
+	 */
+	vref-supply = <&vcca_1v8>;
+	status = "okay";
+};
+
+/*
+ * eMMC, run at HS400 with enhanced strobe.  rk3399-hugsun-x99.dts upstream
+ * declares exactly this pair, so the mode is not exotic.  Confirmed on
+ * hardware: under 6.6, with the eMMC then numbered mmc0, the board reported
+ * "mmc0: new HS400 Enhanced strobe MMC card at address 0001" and mounted it;
+ * under 6.18 the eMMC, now mmc1 (see the aliases), runs HS400 Enhanced Strobe
+ * too.  If it ever regresses, delete the two mmc-hs400 lines and add
+ * mmc-hs200-1_8v to fall back to HS200.
+ */
+&sdhci {
+	bus-width = <8>;
+	mmc-hs400-1_8v;
+	mmc-hs400-enhanced-strobe;
+	non-removable;
+	status = "okay";
+};
+
+/*
+ * SD card controller.  No SD card reader is fitted on this board, so it is
+ * disabled here.  Enabled, the MMC core asks vcc_sd for 3.3 V at power-up,
+ * which LDO4 (3.0 V maximum) refuses before settling at 3.0 V.  The properties
+ * are kept (no UHS modes, high-speed only).  vcc_sd stays: it also supplies the
+ * sdmmc I/O domain.  The mmc0 alias stays, so the eMMC remains mmc1.
+ */
+&sdmmc {
+	bus-width = <4>;
+	cap-mmc-highspeed;
+	cap-sd-highspeed;
+	card-detect-delay = <800>;
+	disable-wp;
+	max-frequency = <150000000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc_clk &sdmmc_cmd &sdmmc_cd &sdmmc_bus4>;
+	vqmmc-supply = <&vcc_sd>;
+	status = "disabled";
+};
+
+/* AP6356S Wi-Fi (BCM4356). */
+&sdio0 {
+	bus-width = <4>;
+	cap-sd-highspeed;
+	cap-sdio-irq;
+	keep-power-in-suspend;
+	max-frequency = <150000000>;
+	mmc-pwrseq = <&sdio_pwrseq>;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdio0_bus4 &sdio0_cmd &sdio0_clk>;
+	sd-uhs-sdr12;
+	sd-uhs-sdr25;
+	sd-uhs-sdr50;
+	sd-uhs-sdr104;
+	vmmc-supply = <&vcc3v3_s3>;
+	vqmmc-supply = <&vcc_1v8>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+	status = "okay";
+
+	brcmf: wifi@1 {
+		compatible = "brcm,bcm4356-fmac", "brcm,bcm4329-fmac";
+		reg = <1>;
+		interrupt-parent = <&gpio0>;
+		/*
+		 * Out-of-band host wake.  rk3399-khadas-edge, -hugsun-x99 and
+		 * -orangepi all describe this pin as IRQ_TYPE_LEVEL_HIGH, which
+		 * is the polarity Broadcom's WL_HOST_WAKE actually drives.
+		 * Getting it wrong costs OOB wake, not the link.
+		 */
+		interrupts = <RK_PA3 IRQ_TYPE_LEVEL_HIGH>;
+		interrupt-names = "host-wake";
+		brcm,drive-strength = <10>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&wifi_host_wake_l>;
+	};
+};
+
+&spdif {
+	pinctrl-names = "default";
+	pinctrl-0 = <&spdif_bus_1>;
+	status = "okay";
+};
+
+&tcphy0 {
+	status = "okay";
+};
+
+&tcphy1 {
+	status = "okay";
+};
+
+/*
+ * The Type-C PHYs themselves (tcphy0, tcphy1 above) default to disabled in
+ * rk3399-base.dtsi.  usbdrd_dwc3_0 lists <&u2phy0_otg>, <&tcphy0_usb3> as its
+ * phys, so without them the dwc3 controllers cannot acquire a USB3 PHY and
+ * the ports are dead at every speed.  The usb3-port children carry no status
+ * of their own (in 6.6 as in 6.18), so these two nodes only make "okay"
+ * explicit.
+ */
+&tcphy0_usb3 {
+	status = "okay";
+};
+
+&tcphy1_usb3 {
+	status = "okay";
+};
+
+/*
+ * Thermal.  The trip envelope is tightened relative to Rockchip's reference --
+ * a sealed consumer enclosure rather than an open dev board.  The mapping is
+ * not quite one-to-one: a single soc-thermal zone with one throttle trip at
+ * 90 C maps onto mainline's split, which puts the A72 cluster on cpu_alert0 and
+ * both clusters on cpu_alert1.  Setting alert0 to the first passive trip (85 C)
+ * and alert1 to the throttle target (90 C) preserves the envelope and throttles
+ * the big cluster first.
+ *
+ * rk3399-base.dtsi (6.18), like 6.6's rk3399.dtsi before it, already gives the
+ * GPU its own zone.
+ */
+&cpu_alert0 {
+	temperature = <85000>;
+};
+
+&cpu_alert1 {
+	temperature = <90000>;
+};
+
+&cpu_crit {
+	temperature = <105000>;
+};
+
+&gpu_alert0 {
+	temperature = <85000>;
+};
+
+&gpu_crit {
+	temperature = <100000>;
+};
+
+&tsadc {
+	/* Hardware shutdown at 110 C; mainline's default is 95 C. */
+	rockchip,hw-tshut-temp = <110000>;
+	rockchip,hw-tshut-mode = <1>;		/* GPIO */
+	rockchip,hw-tshut-polarity = <1>;	/* high */
+	status = "okay";
+};
+
+/* Bluetooth HCI. */
+&uart0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart0_xfer &uart0_cts &uart0_rts>;
+	uart-has-rtscts;
+	status = "okay";
+
+	bluetooth {
+		/*
+		 * The controller identifies as BCM4354 A2.  Use the closest
+		 * mainline-specific match: its no-early-set-baudrate quirk keeps
+		 * initial HCI and patchram traffic at the ROM's 115200 baud before
+		 * moving both ends to max-speed.
+		 */
+		compatible = "brcm,bcm43540-bt";
+		clocks = <&rk808 1>;
+		clock-names = "lpo";
+		/* BT wake on GPIO2_D3. */
+		device-wakeup-gpios = <&gpio2 RK_PD3 GPIO_ACTIVE_HIGH>;
+		host-wakeup-gpios = <&gpio0 RK_PA4 GPIO_ACTIVE_HIGH>;
+		shutdown-gpios = <&gpio0 RK_PB1 GPIO_ACTIVE_HIGH>;
+		max-speed = <1500000>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&bt_host_wake_l &bt_wake_l &bt_enable_h>;
+		vbat-supply = <&vcc3v3_sys>;
+		vddio-supply = <&vcc_1v8>;
+	};
+};
+
+/* Debug console, 1.5 Mbaud. */
+&uart2 {
+	status = "okay";
+};
+
+&u2phy0 {
+	status = "okay";
+};
+
+&u2phy0_host {
+	phy-supply = <&vcc5v0_host>;
+	status = "okay";
+};
+
+&u2phy0_otg {
+	status = "okay";
+};
+
+&u2phy1 {
+	status = "okay";
+};
+
+&u2phy1_host {
+	phy-supply = <&vcc5v0_hub>;
+	status = "okay";
+};
+
+&u2phy1_otg {
+	status = "okay";
+};
+
+&usb_host0_ehci {
+	status = "okay";
+};
+
+&usb_host0_ohci {
+	status = "okay";
+};
+
+&usb_host1_ehci {
+	status = "okay";
+};
+
+&usb_host1_ohci {
+	status = "okay";
+};
+
+&usbdrd3_0 {
+	status = "okay";
+};
+
+/* Both USB3 ports are hard-wired host. */
+&usbdrd_dwc3_0 {
+	dr_mode = "host";
+	status = "okay";
+};
+
+&usbdrd3_1 {
+	status = "okay";
+};
+
+&usbdrd_dwc3_1 {
+	dr_mode = "host";
+	status = "okay";
+};
+
+/*
+ * Hantro VPU.  rk3399-base.dtsi (6.18, as 6.6's rk3399.dtsi before it) declares
+ * this block as rockchip,rk3399-vpu with a V4L2 M2M driver (hantro), so it only
+ * needs its IOMMU switched on here.
+ */
+&vpu_mmu {
+	status = "okay";
+};
+
+&vopb {
+	status = "okay";
+};
+
+&vopb_mmu {
+	status = "okay";
+};
+
+&vopl {
+	status = "okay";
+};
+
+&vopl_mmu {
+	status = "okay";
+};
+
+&pinctrl {
+	/*
+	 * Note: no pinctrl-0 = <&cpt_gpio> on &pinctrl.  That reference-design
+	 * default drives GPIO1_C2 low; it is omitted so the pin is free for
+	 * headphone detect.  Do not reintroduce it.
+	 */
+	buttons {
+		pwr_key_l: pwr-key-l {
+			rockchip,pins = <0 RK_PA5 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
+
+	pmic {
+		pmic_int_l: pmic-int-l {
+			rockchip,pins = <1 RK_PC5 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+
+		/* VSEL lines of vdd_cpu_b and vdd_gpu, held low. */
+		vsel1_pin: vsel1-pin {
+			rockchip,pins = <1 RK_PC1 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+
+		vsel2_pin: vsel2-pin {
+			rockchip,pins = <1 RK_PB6 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+	};
+
+	usb2 {
+		vcc5v0_host_en: vcc5v0-host-en {
+			rockchip,pins = <4 RK_PD1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		vcc5v0_hub_en: vcc5v0-hub-en {
+			rockchip,pins = <1 RK_PA3 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		vcc5v0_typec_en: vcc5v0-typec-en {
+			rockchip,pins = <1 RK_PA4 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	wireless-bluetooth {
+		bt_host_wake_l: bt-host-wake-l {
+			rockchip,pins = <0 RK_PA4 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		bt_wake_l: bt-wake-l {
+			rockchip,pins = <2 RK_PD3 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		bt_enable_h: bt-enable-h {
+			rockchip,pins = <0 RK_PB1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	wireless-wlan {
+		wifi_host_wake_l: wifi-host-wake-l {
+			rockchip,pins = <0 RK_PA3 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};
