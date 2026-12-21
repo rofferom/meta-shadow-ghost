@@ -1,0 +1,63 @@
+Subject: [PATCH] drm/panfrost: expose device load through devfreq
+
+Report the most recent governor sample as a percentage so applications
+can read device-wide GPU occupancy without enabling profiling.
+
+Upstream-Status: Inappropriate [Shadow Ghost downstream sysfs interface]
+---
+diff --git a/drivers/gpu/drm/panfrost/panfrost_devfreq.c b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+--- a/drivers/gpu/drm/panfrost/panfrost_devfreq.c
++++ b/drivers/gpu/drm/panfrost/panfrost_devfreq.c
+@@ -4,6 +4,7 @@
+ #include <linux/clk.h>
+ #include <linux/devfreq.h>
+ #include <linux/devfreq_cooling.h>
++#include <linux/math64.h>
+ #include <linux/nvmem-consumer.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_opp.h>
+@@ -82,11 +83,44 @@
+ 	return 0;
+ }
+ 
++static ssize_t load_show(struct device *dev, struct device_attribute *attr,
++			 char *buf)
++{
++	struct devfreq *devfreq = container_of(dev, struct devfreq, dev);
++	const struct devfreq_dev_status *status = &devfreq->last_status;
++	ssize_t ret;
++
++	/* Reuse the governor's sample without resetting its accounting. */
++	mutex_lock(&devfreq->lock);
++	if (atomic_read(&devfreq->suspend_count) > 0) {
++		ret = sysfs_emit(buf, "0\n");
++	} else if (devfreq->stop_polling || !devfreq->profile->polling_ms ||
++		   !status->total_time) {
++		ret = -ENODATA;
++	} else {
++		u64 busy = min(status->busy_time, status->total_time);
++		u64 load = mul_u64_u64_div_u64(busy, 100, status->total_time);
++
++		ret = sysfs_emit(buf, "%llu\n", load);
++	}
++	mutex_unlock(&devfreq->lock);
++
++	return ret;
++}
++static DEVICE_ATTR_RO(load);
++
++static struct attribute *panfrost_devfreq_attrs[] = {
++	&dev_attr_load.attr,
++	NULL,
++};
++ATTRIBUTE_GROUPS(panfrost_devfreq);
++
+ static struct devfreq_dev_profile panfrost_devfreq_profile = {
+ 	.timer = DEVFREQ_TIMER_DELAYED,
+ 	.polling_ms = 50, /* ~3 frames */
+ 	.target = panfrost_devfreq_target,
+ 	.get_dev_status = panfrost_devfreq_get_dev_status,
++	.dev_groups = panfrost_devfreq_groups,
+ };
+ 
+ static int panfrost_read_speedbin(struct device *dev)
