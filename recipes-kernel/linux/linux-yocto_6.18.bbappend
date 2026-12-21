@@ -26,6 +26,7 @@ SRC_URI:append:shadow-ghost = " \
     file://slim-drivers.cfg \
     file://slim-modules.cfg \
     file://containers.cfg \
+    file://0001-ASoC-rt5651-give-the-codec-a-Kconfig-prompt.patch \
     file://rk3399-shadow-ghost.dts \
     file://rk3399-shadow-ghost-emmc.dtsi \
     "

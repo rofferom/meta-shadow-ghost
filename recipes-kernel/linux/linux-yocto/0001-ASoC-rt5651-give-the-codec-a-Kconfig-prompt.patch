@@ -1,0 +1,22 @@
+From: Romain Roffé <rofferom@gmail.com>
+Subject: [PATCH] ASoC: rt5651: give the codec a Kconfig prompt
+
+SND_SOC_RT5651 is a hidden symbol. Its only selector is the Intel Bay
+Trail/Cherry Trail machine driver, so an arm64 board that binds the codec
+through simple-audio-card cannot enable it. Give it a prompt and keep its
+I2C dependency.
+
+Upstream-Status: Inappropriate [board configuration]
+
+---
+--- a/sound/soc/codecs/Kconfig
++++ b/sound/soc/codecs/Kconfig
+@@ -1757,7 +1757,7 @@
+ 	depends on I2C
+ 
+ config SND_SOC_RT5651
+-	tristate
++	tristate "Realtek RT5651 CODEC"
+ 	depends on I2C
+ 
+ config SND_SOC_RT5659
