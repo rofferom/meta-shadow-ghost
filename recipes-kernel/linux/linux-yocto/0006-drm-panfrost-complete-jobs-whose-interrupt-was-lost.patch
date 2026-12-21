@@ -1,0 +1,220 @@
+Subject: [PATCH] drm/panfrost: complete jobs whose interrupt was lost
+
+Mali-T860 and the other GPUs with HW issue 10883 can complete a job
+without raising its completion interrupt. Panfrost lists the issue but
+has no workaround. The job's fence then never signals, and after the
+500 ms scheduler timeout the GPU is soft-stopped and reset. The soft
+stop reports a failure, because JS_STATE is only sampled when an
+interrupt is cleared.
+
+On the Shadow Ghost, the timeouts hit short vertex and tiler chains on
+job slot 1. A core dump taken at the timeout showed every job of the
+chain with exception status DONE, JS_STATUS 0 and JS_HEAD equal to
+JS_TAIL. Unthrottled emulation that adds a compute job per frame hit
+one every 30 to 60 seconds.
+
+The vendor kbase driver handles the issue in its interrupt handler.
+Panfrost instead arms a check on every job submission and every job
+interrupt, so the check only runs once the slots have been quiet for
+10 ms with jobs still queued. For each slot whose oldest job is neither
+running nor has an interrupt pending, it reads the job chain from the
+job's buffer objects. If the GPU has written DONE into every job header,
+the job is completed as the interrupt handler would complete it.
+
+Upstream-Status: Pending
+---
+--- a/drivers/gpu/drm/panfrost/panfrost_job.c
++++ b/drivers/gpu/drm/panfrost/panfrost_job.c
+@@ -24,6 +24,9 @@
+ 
+ #define JOB_TIMEOUT_MS 500
+ 
++/* Quiet time after which queued jobs are checked for HW issue 10883 */
++#define MISSED_IRQ_CHECK_MS 10
++
+ #define job_write(dev, reg, data) writel(data, dev->iomem + (reg))
+ #define job_read(dev, reg) readl(dev->iomem + (reg))
+ 
+@@ -37,8 +40,24 @@
+ 	struct panfrost_queue_state queue[NUM_JOB_SLOTS];
+ 	spinlock_t job_lock;
+ 	int irq;
++	struct panfrost_device *pfdev;
++	struct delayed_work missed_irq_work;
+ };
+ 
++/*
++ * HW issue 10883: the GPU can complete a job without raising its
++ * completion interrupt. The job's fence then never signals, and the
++ * scheduler timeout resets the GPU half a second later. Every job
++ * submission and every job interrupt pushes this check back, so it only
++ * runs when the job slots have been quiet with jobs still queued.
++ */
++static void panfrost_job_arm_missed_irq_check(struct panfrost_device *pfdev)
++{
++	if (panfrost_has_hw_issue(pfdev, HW_ISSUE_10883))
++		mod_delayed_work(system_wq, &pfdev->js->missed_irq_work,
++				 msecs_to_jiffies(MISSED_IRQ_CHECK_MS));
++}
++
+ static struct panfrost_job *
+ to_panfrost_job(struct drm_sched_job *sched_job)
+ {
+@@ -259,6 +278,7 @@
+ 		dev_dbg(pfdev->dev,
+ 			"JS: Submitting atom %p to js[%d][%d] with head=0x%llx AS %d",
+ 			job, js, subslot, jc_head, cfg & 0xf);
++		panfrost_job_arm_missed_irq_check(pfdev);
+ 	}
+ 	spin_unlock(&pfdev->js->job_lock);
+ }
+@@ -609,6 +629,132 @@
+ 		spin_unlock(&pfdev->js->job_lock);
+ 		status = job_read(pfdev, JOB_INT_RAWSTAT);
+ 	}
++
++	panfrost_job_arm_missed_irq_check(pfdev);
++}
++
++/* Reads the header of the job descriptor at a GPU address from the job's
++ * buffer objects. Returns false if the address is in none of them.
++ */
++static bool panfrost_job_read_header(struct panfrost_job *job,
++				     struct iosys_map *maps, u64 va,
++				     u32 *status, u64 *next)
++{
++	unsigned int i;
++
++	for (i = 0; i < job->bo_count; i++) {
++		struct panfrost_gem_mapping *mapping = job->mappings[i];
++		u64 start, size, offset;
++
++		if (!mapping)
++			continue;
++
++		start = mapping->mmnode.start << PAGE_SHIFT;
++		size = mapping->mmnode.size << PAGE_SHIFT;
++		offset = va - start;
++		if (va < start || offset + 32 > size ||
++		    offset + 32 > job->bos[i]->size)
++			continue;
++
++		if (iosys_map_is_null(&maps[i]) &&
++		    drm_gem_vmap(job->bos[i], &maps[i]))
++			return false;
++
++		/* The header starts with the exception status; the pointer to
++		 * the next job of the chain is at byte 24.
++		 */
++		*status = iosys_map_rd(&maps[i], offset, u32);
++		*next = iosys_map_rd(&maps[i], offset + 24, u64);
++		return true;
++	}
++
++	return false;
++}
++
++/* The GPU writes DONE into the header of each job it completes. The chain
++ * has completed when every job of it is DONE.
++ */
++static bool panfrost_job_chain_done(struct panfrost_job *job)
++{
++	struct iosys_map *maps;
++	unsigned int i, count;
++	bool done = false;
++	u64 va = job->jc;
++
++	maps = kvcalloc(job->bo_count, sizeof(*maps), GFP_KERNEL);
++	if (!maps)
++		return false;
++
++	for (count = 0; va && count <= U16_MAX; count++) {
++		u32 status;
++
++		if (!panfrost_job_read_header(job, maps, va, &status, &va))
++			break;
++		if ((status & 0xff) != DRM_PANFROST_EXCEPTION_DONE)
++			break;
++		if (!va)
++			done = true;
++	}
++
++	for (i = 0; i < job->bo_count; i++) {
++		if (!iosys_map_is_null(&maps[i]))
++			drm_gem_vunmap(job->bos[i], &maps[i]);
++	}
++	kvfree(maps);
++
++	return done;
++}
++
++static void panfrost_job_missed_irq_work(struct work_struct *work)
++{
++	struct panfrost_job_slot *js =
++		container_of(to_delayed_work(work), struct panfrost_job_slot,
++			     missed_irq_work);
++	struct panfrost_device *pfdev = js->pfdev;
++	bool queued = false;
++	int slot;
++
++	for (slot = 0; slot < NUM_JOB_SLOTS; slot++) {
++		struct panfrost_job *job;
++		bool done;
++
++		spin_lock(&js->job_lock);
++		job = pfdev->jobs[slot][0];
++		if (!job || !job->jc ||
++		    atomic_read(&pfdev->reset.pending) ||
++		    test_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended)) {
++			queued |= job != NULL;
++			spin_unlock(&js->job_lock);
++			continue;
++		}
++		queued = true;
++		/* A running job or a pending interrupt needs no help. */
++		if (job_read(pfdev, JS_STATUS(slot)) == DRM_PANFROST_EXCEPTION_ACTIVE ||
++		    (job_read(pfdev, JOB_INT_RAWSTAT) & MK_JS_MASK(slot))) {
++			spin_unlock(&js->job_lock);
++			continue;
++		}
++		kref_get(&job->refcount);
++		spin_unlock(&js->job_lock);
++
++		done = panfrost_job_chain_done(job);
++
++		spin_lock(&js->job_lock);
++		if (done && pfdev->jobs[slot][0] == job && job->jc &&
++		    !atomic_read(&pfdev->reset.pending) &&
++		    !test_bit(PANFROST_COMP_BIT_JOB, pfdev->is_suspended) &&
++		    !(job_read(pfdev, JOB_INT_RAWSTAT) & MK_JS_MASK(slot))) {
++			dev_warn_ratelimited(pfdev->dev,
++					     "js=%d: job completed without an interrupt (HW issue 10883)\n",
++					     slot);
++			panfrost_job_handle_irq(pfdev, JOB_INT_MASK_DONE(slot));
++		}
++		spin_unlock(&js->job_lock);
++		panfrost_job_put(job);
++	}
++
++	if (queued)
++		panfrost_job_arm_missed_irq_check(pfdev);
+ }
+ 
+ static u32 panfrost_active_slots(struct panfrost_device *pfdev,
+@@ -860,6 +1006,8 @@
+ 
+ 	INIT_WORK(&pfdev->reset.work, panfrost_reset_work);
+ 	spin_lock_init(&js->job_lock);
++	js->pfdev = pfdev;
++	INIT_DELAYED_WORK(&js->missed_irq_work, panfrost_job_missed_irq_work);
+ 
+ 	js->irq = platform_get_irq_byname(to_platform_device(pfdev->dev), "job");
+ 	if (js->irq < 0)
+@@ -913,6 +1061,7 @@
+ 		drm_sched_fini(&js->queue[j].sched);
+ 	}
+ 
++	cancel_delayed_work_sync(&js->missed_irq_work);
+ 	cancel_work_sync(&pfdev->reset.work);
+ 	destroy_workqueue(pfdev->reset.wq);
+ }

@@ -31,6 +31,7 @@ SRC_URI:append:shadow-ghost = " \
     file://0003-media-rkvdec-validate-hevc-requests.patch \
     file://0004-mmc-core-clear-MQRQ_XFER_SINGLE_BLOCK-for-new-requests.patch \
     file://0005-drm-panfrost-expose-devfreq-load.patch \
+    file://0006-drm-panfrost-complete-jobs-whose-interrupt-was-lost.patch \
     file://rk3399-shadow-ghost.dts \
     file://rk3399-shadow-ghost-emmc.dtsi \
     "
