@@ -1,0 +1,3 @@
+# The AP6356S controller on UART0 (serdev): set its public address
+# whenever it is registered.
+SUBSYSTEM=="bluetooth", ENV{DEVTYPE}=="host", KERNEL=="hci0", SUBSYSTEMS=="serial", ENV{SYSTEMD_WANTS}+="shadow-ghost-bt-address@%k.service"

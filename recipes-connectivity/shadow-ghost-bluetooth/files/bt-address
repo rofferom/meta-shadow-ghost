@@ -1,0 +1,129 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Give the AP6356S Bluetooth controller its per-unit public address: the
+# module's Wi-Fi MAC + 1, as a 48-bit number. Under the mainline
+# kernel the controller reports the Broadcom chip default instead, the
+# same on every unit.
+#
+# The address goes through the management interface's Set Public Address
+# command. The kernel accepts it only while the controller is down. It
+# then powers the controller on and programs the address with the
+# Broadcom driver's set_bdaddr. The value lives in the kernel's device
+# record, so this runs at every boot, before bluetoothd, and again
+# whenever the device is probed again. The Wi-Fi MAC is only read and
+# nothing is written to the module or the eMMC.
+#
+# Usage: bt-address [hciN] [wifi interface]   (default: hci0 wlan0)
+set -eu
+
+hci=${1:-hci0}
+wifi=${2:-wlan0}
+index=${hci#hci}
+wait_limit=${SHADOW_GHOST_BT_WAIT:-60}  # seconds, per wait
+chip_default=43:54:A2:00:1F:AC          # chip default, only used in the log
+
+log() {
+    echo "shadow-ghost-bt-address: $hci: $*"
+}
+
+fail() {
+    log "$*" >&2
+    exit 1
+}
+
+case "$index" in
+    ''|*[!0-9]*) fail "not an HCI device name" ;;
+esac
+
+# The controller's address as btmgmt reports it, upper case, or nothing
+# while the device is unknown or in setup (the management interface
+# answers "invalid index" until the patchram setup has finished).
+mgmt_addr() {
+    btmgmt --index "$index" info 2>/dev/null |
+        sed -n 's/^[[:space:]]*addr \([0-9A-Fa-f:]\{17\}\) .*/\1/p' |
+        tr a-f A-F
+}
+
+# 0 if the 48-bit value (hex digits only) is usable as a public address:
+# not all zero, not broadcast, not multicast.
+valid_unicast() {
+    value=$((0x$1))
+    [ "$value" -ne 0 ] && [ "$value" -ne $((0xffffffffffff)) ] &&
+        [ $(( (value >> 40) & 1 )) -eq 0 ]
+}
+
+# 1. Wait for both inputs, with a bound.
+waited=0
+while :; do
+    wifi_mac=$(cat "/sys/class/net/$wifi/address" 2>/dev/null || true)
+    case "$wifi_mac" in
+        [0-9a-fA-F][0-9a-fA-F]:*) break ;;
+    esac
+    [ "$waited" -lt "$wait_limit" ] || fail "$wifi has no address after ${waited}s, address not set"
+    sleep 1
+    waited=$((waited + 1))
+done
+log "$wifi address present after ${waited}s"
+
+waited=0
+while :; do
+    current=$(mgmt_addr)
+    [ -z "$current" ] || break
+    [ "$waited" -lt "$wait_limit" ] || fail "setup not finished after ${waited}s, address not set"
+    sleep 1
+    waited=$((waited + 1))
+done
+log "controller setup finished after ${waited}s"
+
+# 2. Wi-Fi + 1, with the carry into the higher bytes.
+wifi_hex=$(echo "$wifi_mac" | tr -d : | tr A-F a-f)
+case "$wifi_hex" in
+    [0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+    *) fail "$wifi address is not a MAC address, address not set" ;;
+esac
+valid_unicast "$wifi_hex" || fail "$wifi address is not a unicast address, address not set"
+target_hex=$(printf '%012x' $(( (0x$wifi_hex + 1) & 0xffffffffffff )))
+valid_unicast "$target_hex" || fail "$wifi + 1 is not a unicast address, address not set"
+target=$(echo "$target_hex" | sed 's/../&:/g; s/:$//' | tr a-f A-F)
+
+if [ "$current" = "$target" ]; then
+    log "address already $wifi + 1, nothing to do"
+    exit 0
+fi
+if [ "$current" = "$chip_default" ]; then
+    log "controller reports the Broadcom chip default"
+else
+    log "controller reports an address other than $wifi + 1"
+fi
+
+# 3. Down, set, and let the kernel power it on again. Set Public Address
+# is accepted during the kernel's auto-off window after setup, but the
+# power-on that follows would then skip set_bdaddr and leave the index
+# hidden, so the device must be really down. The window can't be seen
+# from userspace: the device-info ioctl reports a device in it as down.
+# So HCIDEVDOWN always; it is a no-op on a device that is down, ends the
+# window, and also covers a controller bluetoothd powered.
+attempt=1
+while :; do
+    hciconfig "$hci" down || fail "cannot bring the controller down"
+    if btmgmt --index "$index" public-addr "$target" >/dev/null 2>&1; then
+        break
+    fi
+    [ "$attempt" -lt 3 ] || fail "Set Public Address rejected $attempt times"
+    attempt=$((attempt + 1))
+    sleep 1
+done
+log "set from $wifi + 1 (Set Public Address, attempt $attempt)"
+
+# 4. The kernel removes the index, programs the address while powering on,
+# and adds the index again with the address it reads back.
+waited=0
+while :; do
+    current=$(mgmt_addr)
+    [ "$current" != "$target" ] || break
+    [ "$waited" -lt "$wait_limit" ] || fail "controller does not report $wifi + 1 after ${waited}s, result differs"
+    sleep 1
+    waited=$((waited + 1))
+done
+log "result matches $wifi + 1 after ${waited}s"

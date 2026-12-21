@@ -1,0 +1,16 @@
+[Unit]
+Description=Set the %i Bluetooth address to the Wi-Fi MAC + 1
+Documentation=file:///usr/libexec/shadow-ghost/bt-address
+# Started by bluetooth.service at boot and by udev when the device is
+# probed again; stopped with the device, so a new probe runs it again.
+BindsTo=sys-subsystem-bluetooth-devices-%i.device
+After=sys-subsystem-bluetooth-devices-%i.device
+Before=bluetooth.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# The script bounds each of its three waits (Wi-Fi address, controller
+# setup, programmed address) to 60 s; this is the outer bound.
+ExecStart=/usr/libexec/shadow-ghost/bt-address %i wlan0
+TimeoutStartSec=240
