@@ -1,0 +1,54 @@
+Subject: [PATCH] Set the Shadow Ghost Bluetooth pairing policy
+
+Use the settings tested with the Xbox Wireless Controller. BlueZ reported
+a completed bond while the controller rejected its key on reconnect
+(PIN or Key Missing). The controller stayed connected once the adapter
+used device privacy with its own identity key and the LE default
+connection interval was 7 to 9 (8.75 to 11.25 ms) with no latency.
+bluetoothd generates the identity key on first start.
+
+Upstream-Status: Inappropriate [Shadow Ghost device policy]
+---
+ src/main.conf | 12 ++++++------
+ 1 file changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/src/main.conf b/src/main.conf
+--- a/src/main.conf
++++ b/src/main.conf
+@@ -67,7 +67,7 @@
+ # however the tradeoff is increased power consumptions. This feature
+ # will fully work only on kernel version 4.1 and newer. Defaults to
+ # 'false'.
+-#FastConnectable = false
++FastConnectable = true
+
+ # Default privacy setting.
+ # Enables use of private address.
+@@ -95,12 +95,12 @@
+ # discoverable, and Device Privacy Mode for scanning.
+ #
+ # Defaults to "off"
+-#Privacy = off
++Privacy = device
+
+ # Specify the policy to the JUST-WORKS repairing initiated by peer
+ # Possible values: "never", "confirm", "always"
+ # Defaults to "never"
+-#JustWorksRepairing = never
++JustWorksRepairing = always
+
+ # How long to keep temporary devices around
+ # The value is in seconds. Default is 30.
+@@ -234,9 +234,9 @@
+
+ # LE default connection parameters.  These values are superseded by any
+ # specific values provided via the Load Connection Parameters interface
+-#MinConnectionInterval=
+-#MaxConnectionInterval=
+-#ConnectionLatency=
++MinConnectionInterval=7
++MaxConnectionInterval=9
++ConnectionLatency=0
+ #ConnectionSupervisionTimeout=
+ #Autoconnecttimeout=
+
