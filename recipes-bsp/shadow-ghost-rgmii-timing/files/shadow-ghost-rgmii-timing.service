@@ -1,0 +1,17 @@
+[Unit]
+Description=Set the Ethernet RGMII delays for the hardware revision
+Documentation=file:///usr/libexec/shadow-ghost/rgmii-timing
+# Before any network manager brings eth0 up: ConnMan is ordered after
+# network-pre.
+Wants=network-pre.target
+Before=network-pre.target connman.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/libexec/shadow-ghost/rgmii-timing
+# The script waits at most 30 s for eth0; this is the outer bound.
+TimeoutStartSec=60
+
+[Install]
+WantedBy=multi-user.target

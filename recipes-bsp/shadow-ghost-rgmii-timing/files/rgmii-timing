@@ -1,0 +1,248 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+#
+# Ethernet RGMII delays per hardware revision. The Wrynose device tree
+# probes the GMAC with the revision-1.6 delays. This step reads the product
+# serial from vendor storage on the eMMC (read only), maps it to the
+# hardware revision, records it in /run/shadow-ghost-hwrev and rewrites
+# the delay value fields of GRF_SOC_CON6 for that revision.
+#
+# The serial is per-unit: it is never printed, only its form.
+#
+# Usage: rgmii-timing                  boot step
+#        rgmii-timing --map <serial>   print the revision of <serial>
+#                                      (NULL for no serial) and exit
+#        rgmii-timing --slot <file>    print the revision read from a copy
+#                                      of vendor-storage slot 0 and exit
+# Messages go to stderr (the journal); stdout carries only the revision
+# in the two test modes.
+set -eu
+
+grf_soc_con6=0xff77c218         # GMAC RGMII delay register
+vs_first_lba=7168               # vendor storage slot 0
+vs_slot_sectors=128             # 65,536 bytes
+vs_data=1024                    # start of the item data in a slot
+vs_end=65528                    # hash word, end of the item data
+serial_item=1                   # product serial
+interface=eth0
+hwrev_file=/run/shadow-ghost-hwrev
+wait_limit=${SHADOW_GHOST_RGMII_WAIT:-30}
+
+log() {
+    echo "shadow-ghost-rgmii-timing: $*" >&2
+}
+
+fail() {
+    log "$*"
+    exit 1
+}
+
+# 0 if the unit number is in the re-timed "refurbished batch 1" of
+# SG021907, compared as a decimal number.
+in_refurbished_batch() {
+    case "$1" in
+        ''|*[!0-9]*) return 1 ;;
+    esac
+    unit=$(echo "$1" | sed 's/^0*//')
+    [ "${#unit}" -le 9 ] || return 1
+    unit=$((${unit:-0}))
+    [ "$unit" -ge 1843 ] && [ "$unit" -le 1852 ] && return 0
+    [ "$unit" -ge 1863 ] && [ "$unit" -le 1966 ]
+}
+
+# Serial text, or NULL when there is none, to hardware revision.
+# First match wins. Prints an empty line when no rule matches.
+revision_of() {
+    case "$1" in
+        SG001803*) echo 1.2 ;;
+        SG001806*) echo 1.3 ;;
+        NULL) echo 1.4 ;;
+        SG021907*)
+            if in_refurbished_batch "${1#SG021907}"; then
+                echo 1.4
+            else
+                echo 1.6
+            fi
+            ;;
+        SG032003*) echo 1.6 ;;
+        SG*) echo 1.6+ ;;
+        *) echo ;;
+    esac
+}
+
+# "RX TX" delays for a revision. 1.6 and 1.6+ get the
+# userspace values; every other revision, and no match, the
+# device-tree default values.
+delays_of() {
+    case "$1" in
+        1.6|1.6+) echo "0x22 0x25" ;;
+        *) echo "0x28 0x2a" ;;
+    esac
+}
+
+# The eMMC user area: the whole disk of the MMC card of type
+# MMC. SD cards report SD and the SDIO Wi-Fi reports SDIO; the eMMC boot
+# areas (mmcblkNbootM) and RPMB are separate devices of the same card
+# and are skipped. The disk number differs between kernels, and the
+# partitions differ between the pre-install layout and a Wrynose deploy, so
+# neither is used.
+find_emmc() {
+    found=
+    for card in /sys/bus/mmc/devices/*; do
+        [ "$(cat "$card/type" 2>/dev/null)" = MMC ] || continue
+        for block in "$card"/block/mmcblk*; do
+            disk=${block##*/}
+            case "${disk#mmcblk}" in
+                ''|*[!0-9]*) continue ;;
+            esac
+            if [ -n "$found" ] && [ "$found" != "$disk" ]; then
+                log "more than one eMMC"
+                return 1
+            fi
+            found=$disk
+        done
+    done
+    [ -n "$found" ] || return 1
+    echo "$found"
+}
+
+# <count> bytes of the slot copy at <offset>, as unsigned decimals. The
+# image's BusyBox od is the small variant (no -A, -t, -j or -N), so
+# this uses hexdump. Fails unless exactly <count> bytes were read.
+bytes() {
+    want=$2
+    out=$(hexdump -v -s "$1" -n "$2" -e '1/1 "%u "' "$slot") || return 1
+    # shellcheck disable=SC2086
+    set -- $out
+    [ "$#" -eq "$want" ] || return 1
+    echo "$out"
+}
+
+# Little-endian 16-bit value at <offset>; fails on a short read.
+u16() {
+    out=$(hexdump -v -s "$1" -n 2 -e '1/1 "%u "' "$slot") || return 1
+    # shellcheck disable=SC2086
+    set -- $out
+    [ "$#" -eq 2 ] || return 1
+    echo $(( $1 + $2 * 256 ))
+}
+
+# Sets serial to the text of item 1 of slot 0, or to NULL when
+# the slot has no valid tag or no such item, as rk-hwinfo prints it. A
+# slot copy that can't be parsed is an error, not NULL: it fails with
+# the delays unchanged.
+read_serial() {
+    serial=NULL
+    tag=$(bytes 0 4) || fail "cannot parse the vendor storage copy, delays unchanged"
+    # shellcheck disable=SC2086
+    set -- $tag
+    [ "$#" -eq 4 ] || fail "cannot parse the vendor storage copy, delays unchanged"
+    if [ "$*" != "68 86 75 82" ]; then        # "DVKR", tag 0x524B5644
+        log "vendor storage has no valid tag, no serial"
+        return 0
+    fi
+    count=$(u16 10) || fail "cannot parse the vendor storage copy, delays unchanged"
+    if [ "$count" -gt $(( (vs_data - 16) / 8 )) ]; then
+        log "vendor storage item count out of range, no serial"
+        return 0
+    fi
+    i=0
+    while [ "$i" -lt "$count" ]; do
+        entry=$((16 + 8 * i))
+        id=$(u16 "$entry") || fail "cannot parse the vendor storage copy, delays unchanged"
+        if [ "$id" -eq "$serial_item" ]; then
+            offset=$(u16 $((entry + 2))) || fail "cannot parse the vendor storage copy, delays unchanged"
+            size=$(u16 $((entry + 4))) || fail "cannot parse the vendor storage copy, delays unchanged"
+            offset=$((vs_data + offset))
+            if [ $((offset + size)) -gt "$vs_end" ]; then
+                log "vendor storage item $serial_item out of range, no serial"
+                return 0
+            fi
+            # Strip the trailing NUL.
+            if [ "$size" -gt 0 ]; then
+                last=$(bytes $((offset + size - 1)) 1) || fail "cannot parse the vendor storage copy, delays unchanged"
+                [ "$(echo $last)" != 0 ] || size=$((size - 1))
+            fi
+            serial=$(dd if="$slot" bs=1 skip="$offset" count="$size" 2>/dev/null) ||
+                fail "cannot read the serial from the vendor storage copy, delays unchanged"
+            return 0
+        fi
+        i=$((i + 1))
+    done
+    log "vendor storage has no item $serial_item, no serial"
+}
+
+case "${1:-}" in
+    --map)
+        [ "$#" -eq 2 ] || fail "usage: rgmii-timing --map <serial>|NULL"
+        revision_of "$2"
+        exit 0
+        ;;
+    --slot)
+        [ "$#" -eq 2 ] && [ -r "$2" ] || fail "usage: rgmii-timing --slot <file>"
+        slot=$2
+        read_serial
+        revision_of "$serial"
+        exit 0
+        ;;
+    '')
+        ;;
+    *)
+        fail "usage: rgmii-timing [--map <serial>|NULL | --slot <file>]"
+        ;;
+esac
+
+# 1. After the GMAC has probed: the driver programs the device-tree
+# delays at probe, before it registers the interface.
+waited=0
+until [ -e "/sys/class/net/$interface" ]; do
+    [ "$waited" -lt "$wait_limit" ] || fail "$interface missing after ${waited}s, delays unchanged"
+    sleep 1
+    waited=$((waited + 1))
+done
+log "$interface present after ${waited}s"
+
+# 2. Serial and revision.
+emmc=$(find_emmc) || fail "eMMC not found, delays unchanged"
+slot=$(mktemp /run/shadow-ghost-vs.XXXXXX)
+trap 'rm -f "$slot"' EXIT
+dd if="/dev/$emmc" of="$slot" bs=512 skip="$vs_first_lba" count="$vs_slot_sectors" 2>/dev/null ||
+    fail "cannot read vendor storage on $emmc, delays unchanged"
+read_serial
+revision=$(revision_of "$serial")
+if [ "$serial" = NULL ]; then
+    log "no serial, revision $revision"
+elif [ -n "$revision" ]; then
+    case "$serial" in
+        SG001803*|SG001806*|SG021907*|SG032003*) form="prefix known" ;;
+        *) form="prefix unknown" ;;
+    esac
+    log "serial found, $form, revision $revision"
+else
+    log "serial found, not of the SG form: no revision, device-tree default delays"
+fi
+
+# 3. The revision, or an empty line when no rule matched.
+echo "$revision" > "$hwrev_file"
+
+# 4. RX then TX, each through the write mask of its 7-bit value field
+# only, so the enable bits stay as the kernel set them.
+# shellcheck disable=SC2046
+set -- $(delays_of "$revision")
+rx=$1
+tx=$2
+before=$(devmem "$grf_soc_con6" 32)
+log "$(printf 'register before 0x%04X, writing RX %s, TX %s' $(( before & 0xffff )) "$rx" "$tx")"
+devmem "$grf_soc_con6" 32 "$(printf '0x%08x' $(( 0x7f000000 | (rx << 8) )))"
+devmem "$grf_soc_con6" 32 "$(printf '0x%08x' $(( 0x007f0000 | tx )))"
+value=$(devmem "$grf_soc_con6" 32)
+rx_now=$(( (value >> 8) & 0x7f ))
+tx_now=$(( value & 0x7f ))
+enables=
+[ $(( (value >> 15) & 1 )) -eq 1 ] || enables="$enables, RX delay line disabled"
+[ $(( (value >> 7) & 1 )) -eq 1 ] || enables="$enables, TX delay line disabled"
+fields=$(printf 'register 0x%04X: RX 0x%02X, TX 0x%02X' $(( value & 0xffff )) "$rx_now" "$tx_now")
+if [ "$rx_now" -ne $((rx)) ] || [ "$tx_now" -ne $((tx)) ] || [ -n "$enables" ]; then
+    fail "$fields$enables, expected RX $rx, TX $tx"
+fi
+log "$fields, both delay lines enabled"
